@@ -3,6 +3,7 @@
 import os
 import shlex
 import subprocess
+import uuid
 from pathlib import Path
 from typing import Any, Dict
 
@@ -32,7 +33,8 @@ def _create_page_subset_pdf(pdf_path: Path, pages: list[int], output_dir: Path) 
             source_index = page_number - 1
             subset.insert_pdf(source, from_page=source_index, to_page=source_index)
         output_dir.mkdir(parents=True, exist_ok=True)
-        subset_path = output_dir / f"{pdf_path.stem}.mineru_pages_{valid_pages[0]}_{valid_pages[-1]}.pdf"
+        safe_stem = f"mineru_pages_{uuid.uuid4().hex[:12]}_{valid_pages[0]}_{valid_pages[-1]}"
+        subset_path = output_dir / f"{safe_stem}.pdf"
         subset.save(subset_path)
         return subset_path
     finally:
@@ -42,7 +44,7 @@ def _create_page_subset_pdf(pdf_path: Path, pages: list[int], output_dir: Path) 
 
 def _run_mineru_command(command: str, timeout_seconds: int) -> Dict[str, Any]:
     completed = subprocess.run(
-        shlex.split(command, posix=os.name != "nt"),
+        _split_mineru_command(command),
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -56,6 +58,19 @@ def _run_mineru_command(command: str, timeout_seconds: int) -> Dict[str, Any]:
         "stdout_tail": completed.stdout[-2000:],
         "stderr_tail": completed.stderr[-2000:],
     }
+
+
+def _split_mineru_command(command: str) -> list[str]:
+    parts = shlex.split(command, posix=os.name != "nt")
+    if os.name == "nt":
+        return [_strip_outer_quotes(part) for part in parts]
+    return parts
+
+
+def _strip_outer_quotes(value: str) -> str:
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
+        return value[1:-1]
+    return value
 
 
 def _summarize_batch_results(batch_results: list[Dict[str, Any]]) -> str:

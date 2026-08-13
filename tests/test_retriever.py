@@ -43,6 +43,25 @@ class RetrieverTests(unittest.TestCase):
         self.assertEqual(results[0]["chunk_id"], "a")
         self.assertTrue(results[0]["retrieval_source"])
 
+    def test_field_rerank_prefers_exact_indicator_over_related_table(self):
+        chunks = [
+            {"chunk_id": "energy1", "page": 1, "text": "能源消耗总量 吨标准煤 356,468.08 313,756.03 352,945.92 绿电 千瓦时 106,547,601"},
+            {"chunk_id": "energy2", "page": 1, "text": "能源消耗总量 吨标准煤 356,468.08 313,756.03 352,945.92 绿电 千瓦时 106,547,601"},
+            {"chunk_id": "water", "page": 2, "text": "议题 指标 单位 2021年 2022年 2023年 水资源管理 总用水量 吨 73,546,206 70,439,637 69,113,761"},
+        ]
+        field = {
+            "field_key": "water_consumption_total",
+            "name_cn": "总用水量",
+            "aliases": ["用水量", "总用水量", "取水量"],
+            "search_terms": ["水资源管理"],
+            "unit_examples": ["吨", "立方米"],
+            "forbidden_any": ["绿电"],
+        }
+
+        results = HybridRetriever(chunks).search_field(field, top_k=2)
+
+        self.assertEqual(results[0]["chunk_id"], "water")
+
 
 if __name__ == "__main__":
     unittest.main()

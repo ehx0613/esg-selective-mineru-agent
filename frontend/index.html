@@ -42,7 +42,7 @@
     function badge(status,label){return `<span class="badge ${statusClass(status)}">${icon(status)}${esc(label||statusLabels[status]||status||"-")}</span>`}
     function confidence(row){const n=Number(row?.confidence||0);return Math.max(0,Math.min(100,Math.round(n<=1?n*100:n)))}
     function reviewStatus(row){return row?.review?.status||"pending"}
-    function displayValue(row){const r=row.review||{};const value=r.value??row.value??"";const unit=r.unit??row.unit??"";return [value,unit].filter(Boolean).join(" ")||row.summary||(row.matched?"已匹配，待复核":"未披露")}
+    function displayValue(row){const r=row.review||{};if(!row.matched&&!r.value&&!r.unit)return row.summary||"未披露";const value=r.value??row.value??"";const unit=r.unit??row.unit??"";return [value,unit].filter(Boolean).join(" ")||row.summary||(row.matched?"已匹配，待复核":"未披露")}
     function selectedJob(){return state.jobs.find(j=>j.job_id===state.selectedJobId)||state.jobs[0]}
     function selectedRow(){return state.results.find(r=>r.field_key===state.selectedField)||filteredResults()[0]}
     function filteredResults(){return state.results.filter(row=>{const q=`${row.category} ${row.name_cn} ${row.field_key} ${row.evidence} ${displayValue(row)}`.toLowerCase();const s=reviewStatus(row);return q.includes(state.search.toLowerCase())&&(state.filter==="all"||s===state.filter||(state.filter==="low"&&confidence(row)<LOW_CONFIDENCE))})}

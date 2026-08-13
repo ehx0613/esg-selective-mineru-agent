@@ -31,6 +31,79 @@ def _field_terms(field: Dict[str, Any]) -> List[str]:
     return terms
 
 
+def _field_match_score(text: str, field: Dict[str, Any]) -> float:
+    lowered = (text or "").lower()
+    penalty = 0.0
+    for term in field.get("forbidden_any") or []:
+        value = str(term or "").strip().lower()
+        if value and value in lowered:
+            penalty += 8.0
+    score = 0.0
+    for key, weight in [
+        ("name_cn", 8.0),
+        ("aliases", 6.0),
+        ("required_any", 5.0),
+        ("search_terms", 4.0),
+        ("unit_examples", 1.0),
+        ("expected_units", 1.0),
+    ]:
+        values = field.get(key) if key != "name_cn" else [field.get("name_cn")]
+        if not isinstance(values, list):
+            values = [values]
+        for value in values:
+            term = str(value or "").strip().lower()
+            if len(term) >= 2 and term in lowered:
+                score += weight + min(len(term), 12) / 10
+    return score - penalty
+
+
+def _dedupe_results(results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    seen: set[str] = set()
+    deduped: List[Dict[str, Any]] = []
+    for item in results:
+        normalized = re.sub(r"\s+", "", str(item.get("text") or ""))[:220]
+        if normalized and normalized in seen:
+            continue
+        if normalized:
+            seen.add(normalized)
+        deduped.append(item)
+    return deduped
+
+
+def _rerank_field_results(results: List[Dict[str, Any]], field: Dict[str, Any], *, top_k: int) -> List[Dict[str, Any]]:
+    reranked: List[Dict[str, Any]] = []
+    for item in results:
+        candidate = dict(item)
+        candidate["field_match_score"] = round(_field_match_score(str(candidate.get("text") or ""), field), 3)
+        if candidate["field_match_score"] <= -1000:
+            continue
+        reranked.append(candidate)
+    reranked.sort(
+        key=lambda item: (
+            item.get("field_match_score", 0),
+            len(set(item.get("retrieval_sources", []))) if isinstance(item.get("retrieval_sources"), list) else 0,
+            float(item.get("score") or 0),
+        ),
+        reverse=True,
+    )
+    return _dedupe_results(reranked)[:top_k]
+
+
+def _exact_field_candidates(chunks: List[Dict[str, Any]], field: Dict[str, Any], *, limit: int = 30) -> List[Dict[str, Any]]:
+    candidates: List[Dict[str, Any]] = []
+    for chunk in chunks:
+        field_score = _field_match_score(str(chunk.get("text") or ""), field)
+        if field_score <= 0:
+            continue
+        item = dict(chunk)
+        item["score"] = round(field_score / 100, 6)
+        item["retrieval_source"] = "field_exact"
+        item["retrieval_sources"] = ["field_exact"]
+        candidates.append(item)
+    candidates.sort(key=lambda item: item["score"], reverse=True)
+    return candidates[:limit]
+
+
 class SimpleRetriever:
     def __init__(self, chunks: List[Dict[str, Any]]):
         self.chunks = chunks
@@ -74,7 +147,9 @@ class SimpleRetriever:
         return scored[:top_k]
 
     def search_field(self, field: Dict[str, Any], *, top_k: int = 5) -> List[Dict[str, Any]]:
-        return self.search(" ".join(_field_terms(field)), top_k=top_k)
+        pool = self.search(" ".join(_field_terms(field)), top_k=max(top_k * 4, 20))
+        pool.extend(_exact_field_candidates(self.chunks, field, limit=max(top_k * 3, 20)))
+        return _rerank_field_results(pool, field, top_k=top_k)
 
 
 class LocalVectorRetriever:
@@ -150,7 +225,9 @@ class LocalVectorRetriever:
         return scored[:top_k]
 
     def search_field(self, field: Dict[str, Any], *, top_k: int = 5) -> List[Dict[str, Any]]:
-        return self.search(" ".join(_field_terms(field)), top_k=top_k)
+        pool = self.search(" ".join(_field_terms(field)), top_k=max(top_k * 4, 20))
+        pool.extend(_exact_field_candidates(self.chunks, field, limit=max(top_k * 3, 20)))
+        return _rerank_field_results(pool, field, top_k=top_k)
 
 
 class EmbeddingVectorRetriever:
@@ -207,7 +284,9 @@ class EmbeddingVectorRetriever:
         return scored[:top_k]
 
     def search_field(self, field: Dict[str, Any], *, top_k: int = 5) -> List[Dict[str, Any]]:
-        return self.search(" ".join(_field_terms(field)), top_k=top_k)
+        pool = self.search(" ".join(_field_terms(field)), top_k=max(top_k * 4, 20))
+        pool.extend(_exact_field_candidates(self.chunks, field, limit=max(top_k * 3, 20)))
+        return _rerank_field_results(pool, field, top_k=top_k)
 
 
 class HybridRetriever:
@@ -225,6 +304,7 @@ class HybridRetriever:
         embedding_batch_size: int = 16,
     ):
         self.bm25 = SimpleRetriever(chunks)
+        self.chunks = chunks
         self.vector_backend = vector_backend
         self.vector_error = ""
         if vector_backend == "embedding":
@@ -280,4 +360,6 @@ class HybridRetriever:
         return self._fuse(bm25_results, vector_results, top_k=top_k)
 
     def search_field(self, field: Dict[str, Any], *, top_k: int = 5) -> List[Dict[str, Any]]:
-        return self.search(" ".join(_field_terms(field)), top_k=top_k)
+        pool = self.search(" ".join(_field_terms(field)), top_k=max(top_k * 8, self.bm25_top_k, self.vector_top_k))
+        pool.extend(_exact_field_candidates(self.chunks, field, limit=max(top_k * 4, 30)))
+        return _rerank_field_results(pool, field, top_k=top_k)

@@ -62,7 +62,7 @@ JSON / CSV / 指标分析输出
 | 证据召回 | BM25 + Embedding + RRF | 为每个 ESG 字段召回候选证据 |
 | 结构化抽取 | OpenAI-compatible LLM | 输出字段值、单位、年份、证据和置信度 |
 | 质量校验 | 年份/单位/证据规则 | 标记异常结果并计算复核优先级 |
-| 数据存储 | SQLite / PostgreSQL | 存储报告、任务、结果、复核记录和产物索引 |
+| 数据存储 | PostgreSQL / SQLite 兼容层 | 服务器使用 PostgreSQL 存储报告、任务、结果、复核记录和产物索引 |
 | 后端服务 | FastAPI | 提供上传、查询、复核、导出和指标分析接口 |
 | 前端展示 | React + TypeScript + Vite | 报告管理、结果复核、指标对比和导出 |
 | 可视化 | ECharts | 展示定量指标横向对比和趋势分析 |
@@ -86,7 +86,7 @@ FastAPI + BackgroundTasks
 PyMuPDF + MinerU + Retriever + LLM Extractor + Quality Checker
 
 数据存储层
-本地文件 + SQLite / PostgreSQL
+宿主机挂载目录 + PostgreSQL
 ```
 
 ### 2.2 模块职责
@@ -104,7 +104,7 @@ PyMuPDF + MinerU + Retriever + LLM Extractor + Quality Checker
 | 字段抽取 | `src/esg_selective_mineru/extractor.py` | 加载 schema、召回证据、调用模型、写出结果 |
 | 模型接口 | `src/esg_selective_mineru/llm_client.py` | 构造 prompt 并调用 OpenAI-compatible API |
 | 质量校验 | `src/esg_selective_mineru/quality.py` | 年份、单位、证据质量和复核优先级辅助字段 |
-| 数据存储 | `src/esg_selective_mineru/job_store.py` | SQLite / PostgreSQL 双后端任务存储 |
+| 数据存储 | `src/esg_selective_mineru/job_store.py` | PostgreSQL 为主、SQLite 备用的双后端任务存储 |
 | React 前端 | `frontend-react/` | 报告管理、结果复核、指标对比、图表分析和导出 |
 
 ## 3. 技术栈说明
@@ -137,10 +137,10 @@ PyMuPDF + MinerU + Retriever + LLM Extractor + Quality Checker
 
 | 技术 | 用途 |
 | --- | --- |
-| SQLite | 本地轻量任务存储，适合单机测试 |
-| PostgreSQL 16 | 生产化关系型存储，支持多报告、多指标分析查询 |
-| Docker | 构建后端与前端运行镜像 |
-| Docker Compose | 同时启动 API 服务和 PostgreSQL 服务 |
+| PostgreSQL 16 | 服务器部署主数据库，存储报告、任务、结果、复核和分析数据 |
+| SQLite | 开发和离线测试备用数据库 |
+| Docker | 构建后端、MinerU 依赖和 React 静态前端镜像 |
+| Docker Compose | 在服务器上一键启动 API 服务和 PostgreSQL 服务 |
 | JSON / CSV | 系统主要中间产物和最终导出格式 |
 
 ## 4. 数据采集与报告预处理技术
@@ -497,11 +497,11 @@ Prompt 中的主要约束包括：
 
 ## 10. 数据存储与任务管理技术
 
-### 10.1 SQLite / PostgreSQL 双后端
+### 10.1 PostgreSQL 主存储与 SQLite 兼容
 
-数据存储逻辑位于 `job_store.py`。系统默认可以使用 SQLite 本地数据库，也可以通过配置 `DATABASE_URL` 切换到 PostgreSQL。
+数据存储逻辑位于 `job_store.py`。服务器部署时，系统通过 `DATABASE_URL` 连接 PostgreSQL，使用 PostgreSQL 作为主数据库，存储报告元数据、任务状态、抽取结果、复核记录和分析查询数据。
 
-SQLite 适合本地开发和轻量测试，PostgreSQL 适合多报告、多任务和指标分析场景。系统通过 `psycopg[binary]` 连接 PostgreSQL，并在 `JobStore` 中统一封装 SQL 差异。
+SQLite 保留为开发和离线测试备用路径。`JobStore` 对 SQLite 和 PostgreSQL 的占位符、连接方式和部分建表语句进行了封装，因此业务代码不需要直接区分两类数据库。服务器正式运行时，以 PostgreSQL 为准。
 
 【图 10-1 数据存储结构图，建议展示 reports、jobs、extraction_results、reviews、artifacts 五张表关系】
 
@@ -627,48 +627,151 @@ PUT /reports/{report_id}/metadata
 - 指标分析通过 `/metrics/compare` 和 `/metrics/trend` 获取。
 - CSV 通过 `/jobs/{job_id}/export.csv` 下载。
 
-## 13. 系统部署与运行配置
+## 13. 服务器部署与运行配置
 
-### 13.1 本地运行
+### 13.1 服务器部署结构
 
-后端可使用 Uvicorn 启动：
+系统在服务器上采用 Docker Compose 部署，主要包含两个容器：`api` 和 `postgres`。`api` 容器运行 FastAPI 服务、MinerU 解析环境和 React 静态前端；`postgres` 容器负责持久化存储报告元数据、任务状态、字段抽取结果和人工复核记录。
 
-```powershell
-$env:PYTHONPATH='C:\Users\18130\PycharmProjects\爬虫\esg-selective-mineru-agent\src'
-& 'C:\Users\18130\.conda\envs\pachong\python.exe' -m uvicorn esg_selective_mineru.api:app --host 127.0.0.1 --port 8000 --reload
+【图 13-1 服务器部署拓扑图，建议展示用户浏览器、服务器 8000 端口、api 容器、postgres 容器、data/output 挂载目录之间的关系】
+
+```text
+用户浏览器
+    ↓ HTTP:8000
+服务器 Docker Compose
+    ├── api 容器
+    │   ├── FastAPI 后端
+    │   ├── React 静态前端
+    │   ├── MinerU 解析环境
+    │   └── /app/data、/app/output 挂载目录
+    └── postgres 容器
+        └── PostgreSQL 16 数据库
 ```
 
-前端可在 `frontend-react/` 目录中运行：
+### 13.2 Dockerfile 构建流程
 
-```powershell
-npm run dev
+Dockerfile 使用多阶段构建：
+
+1. 前端构建阶段  
+   使用 `node:22-slim` 作为构建环境，进入 `frontend-react/`，执行 `npm ci` 和 `npm run build`，生成 React 静态文件。
+
+2. 后端运行阶段  
+   使用 `python:3.11-slim` 作为运行环境，复制后端源码、配置文件和前端构建产物，安装 Python 项目依赖和 MinerU。
+
+3. 服务启动阶段  
+   容器暴露 `8000` 端口，并通过 Uvicorn 启动 FastAPI：
+
+```text
+uvicorn esg_selective_mineru.api:app --host 0.0.0.0 --port 8000
 ```
 
-### 13.2 Docker 部署
+React 前端不需要单独启动 Node 服务，构建后的静态文件由 FastAPI 静态资源挂载提供访问。
 
-Dockerfile 采用多阶段构建。第一阶段使用 Node.js 构建 React 前端，第二阶段使用 Python 3.11 镜像运行 FastAPI 服务。
+### 13.3 Docker Compose 服务
 
-Docker Compose 同时启动 API 和 PostgreSQL：
+服务器部署由 `docker-compose.yml` 统一编排。
 
-| 服务 | 镜像或构建方式 | 说明 |
+| 服务 | 镜像或构建方式 | 端口 | 说明 |
+| --- | --- | --- | --- |
+| `api` | 本项目 Dockerfile | `8000:8000` | FastAPI 后端、React 前端、MinerU 解析环境 |
+| `postgres` | `postgres:16-alpine` | `5432:5432` | PostgreSQL 数据库 |
+
+`api` 服务依赖 `postgres` 服务启动，容器内部通过以下地址连接数据库：
+
+```text
+postgresql://esg:esg_password@postgres:5432/esg_mineru
+```
+
+### 13.4 持久化目录
+
+服务器部署时，系统将关键数据挂载到宿主机目录，避免容器重建后数据丢失。
+
+| 宿主机路径 | 容器路径 | 作用 |
 | --- | --- | --- |
-| `api` | 本项目 Dockerfile | FastAPI 后端和静态前端 |
-| `postgres` | `postgres:16-alpine` | PostgreSQL 数据库 |
+| `./data` | `/app/data` | 上传 PDF、任务数据库备用文件、采集数据 |
+| `./output` | `/app/output` | 抽取产物、MinerU 缓存、CSV/JSON 输出 |
+| `./configs` | `/app/configs:ro` | 只读配置目录 |
+| `postgres_data` | `/var/lib/postgresql/data` | PostgreSQL 数据文件 |
 
-### 13.3 关键配置项
+### 13.5 前端访问方式
+
+服务器启动后，用户通过浏览器访问 API 服务端口即可进入系统。React 前端在镜像构建阶段已经打包，并由 FastAPI 挂载。
+
+常用访问路径包括：
+
+| 路径 | 说明 |
+| --- | --- |
+| `http://服务器IP:8000/` | 系统首页 |
+| `http://服务器IP:8000/frontend/` | 前端静态页面入口 |
+| `http://服务器IP:8000/health` | 后端健康检查 |
+| `http://服务器IP:8000/jobs` | 任务列表接口 |
+
+如果服务器前面配置了 Nginx 或域名代理，可将外部域名转发到容器的 `8000` 端口。
+
+### 13.6 服务器启动步骤
+
+服务器部署步骤如下：
+
+1. 将项目代码上传至服务器。
+2. 在项目根目录创建 `.env` 文件，写入模型 Key、模型名称、MinerU 和召回配置。
+3. 确认服务器已安装 Docker 和 Docker Compose。
+4. 在项目根目录执行：
+
+```bash
+docker compose up --build -d
+```
+
+5. 检查容器状态：
+
+```bash
+docker compose ps
+```
+
+6. 查看 API 日志：
+
+```bash
+docker compose logs -f api
+```
+
+7. 访问健康检查：
+
+```text
+http://服务器IP:8000/health
+```
+
+返回 `{"status":"ok"}` 表示后端服务启动成功。
+
+### 13.7 关键配置项
+
+服务器部署时重点配置 `.env` 文件和 `docker-compose.yml` 中的环境变量。
 
 | 配置项 | 说明 |
 | --- | --- |
-| `DATABASE_URL` | 数据库连接地址，支持 SQLite 或 PostgreSQL |
-| `MINERU_COMMAND` | MinerU 命令 |
+| `DATABASE_URL` | 服务器部署使用 PostgreSQL 连接地址 |
+| `MINERU_AUTO_RUN_ENABLED` | 是否在服务器上自动调用 MinerU |
+| `MINERU_COMMAND` | MinerU 命令，容器内通常使用 Linux 路径或命令名 |
+| `MINERU_OUTPUT_ROOT` | MinerU 缓存目录，服务器部署为 `/app/output/mineru_cache` |
 | `DASHSCOPE_API_KEY` | 文本模型和 embedding 模型 API Key |
 | `OPENAI_BASE_URL` | OpenAI-compatible API 地址 |
 | `TEXT_MODEL` | 字段抽取模型 |
-| `RETRIEVER_MODE` | 召回模式，支持 `simple` 和 `hybrid` |
-| `RETRIEVER_VECTOR_BACKEND` | 向量后端，正式使用 `embedding`，异常时可 fallback |
+| `RETRIEVER_MODE` | 召回模式，服务器正式运行建议使用 `hybrid` |
+| `RETRIEVER_VECTOR_BACKEND` | 向量后端，服务器正式运行建议使用 `embedding` |
 | `EMBEDDING_MODEL` | embedding 模型名称 |
 | `TARGET_REPORT_YEAR` | 默认目标报告年度 |
 | `SELECTIVE_MINERU_MAX_PAGES` | 每份报告最多进入 MinerU 的页面数 |
+
+### 13.8 运行验证
+
+服务器启动后，可以按以下顺序验证系统是否可用：
+
+1. 访问 `/health`，确认 API 正常。
+2. 访问首页或 `/frontend/`，确认 React 前端正常加载。
+3. 上传一份 PDF，确认任务进入 `queued` 或 `running`。
+4. 在任务列表中查看任务状态是否更新。
+5. 任务完成后检查 `/jobs/{job_id}/results` 是否返回字段结果。
+6. 在前端完成一条字段复核，确认复核状态可以保存。
+7. 下载 `/jobs/{job_id}/export.csv`，确认 CSV 可导出。
+8. 使用指标分析页面，确认 ECharts 图表可以读取 `/metrics/compare` 或 `/metrics/trend` 数据。
 
 ## 14. 测试与评估
 
@@ -727,7 +830,7 @@ Docker Compose 同时启动 API 和 PostgreSQL：
 - 大模型结构化抽取。
 - 目标年份控制。
 - 质量校验和复核优先级。
-- SQLite / PostgreSQL 双后端存储。
+- PostgreSQL 主存储和 SQLite 备用兼容。
 - React 前端复核和 ECharts 指标分析。
 - JSON / CSV 产物导出。
 
@@ -742,4 +845,3 @@ Docker Compose 同时启动 API 和 PostgreSQL：
 - 将任务执行从 FastAPI BackgroundTasks 升级为 Celery 或 RQ。
 - 扩大人工标注评估集，持续优化召回策略和抽取 prompt。
 - 完善 PostgreSQL 索引，提升多报告、多指标分析查询性能。
-

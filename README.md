@@ -25,9 +25,10 @@ Copy-Item configs\.env.example .env
 - `TEXT_MODEL`: 字段抽取模型。
 - `LLM_MAX_CALLS_PER_REPORT`: 每份报告最大模型调用数，默认 12。
 - `LLM_FIELD_BATCH_SIZE`: 每次模型调用处理字段数，默认 6。
-- `RAG_TOP_K`: 每个字段召回的证据块数量，默认 3。
-- `RETRIEVER_MODE`: 召回模式，`simple` 使用原 BM25 召回，`hybrid` 启用 BM25 + 本地向量召回测试版，默认 `simple`。
-- `RETRIEVER_VECTOR_BACKEND`: hybrid 模式下的向量后端，`local` 使用无外部依赖原型，`embedding` 调用 OpenAI-compatible embeddings API，默认 `local`。
+- `LLM_CONTEXT_CHARS`: 每个召回证据块送入模型的最大字符数，默认 1800。
+- `RAG_TOP_K`: 每个字段召回的证据块数量，默认 8。
+- `RETRIEVER_MODE`: 召回模式，`simple` 使用 BM25 召回，`hybrid` 启用 BM25 + embedding/local 向量召回 + RRF 融合，默认 `hybrid`。
+- `RETRIEVER_VECTOR_BACKEND`: hybrid 模式下的向量后端，`embedding` 调用 OpenAI-compatible embeddings API，`local` 使用无外部依赖原型，默认 `embedding`。
 - `EMBEDDING_MODEL`: embedding 后端模型名，默认 `text-embedding-v4`。
 - `EMBEDDING_BATCH_SIZE`: 文档 chunk embedding 批大小，默认 10。
 - `RAG_BM25_TOP_K`: hybrid 模式下 BM25 分支候选数量，默认 30。
@@ -114,7 +115,7 @@ $env:RETRIEVER_MODE='hybrid'
 python -m esg_selective_mineru.cli extract '<PDF>' --output 'output\report_extract_hybrid' --no-llm
 ```
 
-hybrid 测试版会在 `field_contexts.json` 中为候选块增加 `retrieval_source`、`bm25_rank`、`vector_rank`、`bm25_score`、`vector_score`、`hybrid_rank` 等字段，便于和原 `simple` 模式对比证据召回效果。当前向量分支是无外部依赖的本地字符 n-gram TF-IDF cosine 原型，用于低成本验证融合策略；后续可替换为真实 embedding/FAISS。
+hybrid 模式会在 `field_contexts.json` 中为候选块增加 `retrieval_source`、`bm25_rank`、`vector_rank`、`bm25_score`、`vector_score`、`hybrid_rank` 等字段。正式运行默认使用 embedding 向量召回；如果缺少 key 或调用失败，会自动回退到无外部依赖的本地字符 n-gram TF-IDF cosine 原型，并标记 `vector_backend: local_fallback`。
 
 使用真实 embedding 向量召回：
 
