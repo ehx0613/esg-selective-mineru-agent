@@ -40,6 +40,7 @@ class Settings:
     rag_vector_top_k: int
     rag_rrf_k: int
     rag_top_k: int
+    llm_context_chars: int
     target_report_year: str
     database_url: str
 
@@ -54,6 +55,7 @@ def load_settings(start: Path | None = None) -> Settings:
     load_dotenv(root / ".env", override=True)
     original_root_value = os.getenv("ORIGINAL_ESG_PROJECT_ROOT", "").strip()
     original_root = Path(original_root_value) if original_root_value else Path()
+    original_values = {}
     if original_root_value:
         original_values = dotenv_values(original_root / ".env")
         for key, value in original_values.items():
@@ -84,14 +86,15 @@ def load_settings(start: Path | None = None) -> Settings:
         llm_extraction_enabled=_bool_env("LLM_EXTRACTION_ENABLED", "true"),
         llm_max_calls_per_report=int(os.getenv("LLM_MAX_CALLS_PER_REPORT", "12")),
         llm_field_batch_size=int(os.getenv("LLM_FIELD_BATCH_SIZE", "6")),
-        retriever_mode=os.getenv("RETRIEVER_MODE", "simple").strip().lower(),
-        retriever_vector_backend=os.getenv("RETRIEVER_VECTOR_BACKEND", "local").strip().lower(),
+        retriever_mode=os.getenv("RETRIEVER_MODE", "hybrid").strip().lower(),
+        retriever_vector_backend=os.getenv("RETRIEVER_VECTOR_BACKEND", "embedding").strip().lower(),
         embedding_model=os.getenv("EMBEDDING_MODEL", "text-embedding-v4").strip(),
         embedding_batch_size=int(os.getenv("EMBEDDING_BATCH_SIZE", "10")),
         rag_bm25_top_k=int(os.getenv("RAG_BM25_TOP_K", "30")),
         rag_vector_top_k=int(os.getenv("RAG_VECTOR_TOP_K", "30")),
         rag_rrf_k=int(os.getenv("RAG_RRF_K", "60")),
-        rag_top_k=int(os.getenv("RAG_TOP_K", "3")),
+        rag_top_k=int(os.getenv("RAG_TOP_K", "8")),
+        llm_context_chars=int(os.getenv("LLM_CONTEXT_CHARS", "1800")),
         target_report_year=os.getenv("TARGET_REPORT_YEAR", "2024").strip(),
         database_url=os.getenv("DATABASE_URL", "sqlite:///data/esg_jobs.db").strip(),
     )

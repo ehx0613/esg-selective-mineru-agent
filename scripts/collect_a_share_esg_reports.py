@@ -8,14 +8,28 @@ import re
 import time
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterable, List
 
 
 CNINFO_QUERY_URL = "http://www.cninfo.com.cn/new/hisAnnouncement/query"
 CNINFO_STATIC_ROOT = "http://static.cninfo.com.cn/"
-DEFAULT_KEYWORDS = ["ESG报告", "环境、社会和公司治理报告", "社会责任报告", "可持续发展报告"]
+DEFAULT_KEYWORDS = [
+    "ESG报告",
+    "环境、社会和公司治理报告",
+    "社会责任报告",
+    "可持续发展报告",
+]
+MANIFEST_BASENAME = "a_share_esg_reports_manifest"
 SAFE_NAME_RE = re.compile(r"[\\/:*?\"<>|\s]+")
+
+
+@dataclass
+class CollectStats:
+    seen_pdf: int = 0
+    downloaded: int = 0
+    failed: int = 0
 
 
 def _post_form(url: str, data: Dict[str, str], *, timeout: int = 30) -> Dict[str, Any]:
@@ -69,14 +83,21 @@ def _announcement_pdf_url(row: Dict[str, Any]) -> str:
     return urllib.parse.urljoin(CNINFO_STATIC_ROOT, adjunct_url)
 
 
-def search_cninfo(keyword: str, *, page: int, page_size: int, se_date: str) -> List[Dict[str, Any]]:
+def search_cninfo(
+    keyword: str,
+    *,
+    page: int,
+    page_size: int,
+    se_date: str,
+    stock: str,
+) -> List[Dict[str, Any]]:
     payload = {
         "pageNum": str(page),
         "pageSize": str(page_size),
         "column": "szse",
         "tabName": "fulltext",
         "plate": "",
-        "stock": "",
+        "stock": stock,
         "searchkey": keyword,
         "secid": "",
         "category": "",
@@ -91,11 +112,25 @@ def search_cninfo(keyword: str, *, page: int, page_size: int, se_date: str) -> L
     return [row for row in announcements if isinstance(row, dict)]
 
 
-def iter_announcements(keywords: Iterable[str], *, pages: int, page_size: int, se_date: str, sleep_seconds: float) -> Iterable[Dict[str, Any]]:
+def iter_announcements(
+    keywords: Iterable[str],
+    *,
+    pages: int,
+    page_size: int,
+    se_date: str,
+    stock: str,
+    sleep_seconds: float,
+) -> Iterable[Dict[str, Any]]:
     seen = set()
     for keyword in keywords:
         for page in range(1, pages + 1):
-            rows = search_cninfo(keyword, page=page, page_size=page_size, se_date=se_date)
+            rows = search_cninfo(
+                keyword,
+                page=page,
+                page_size=page_size,
+                se_date=se_date,
+                stock=stock,
+            )
             if not rows:
                 break
             for row in rows:
@@ -113,8 +148,16 @@ def iter_announcements(keywords: Iterable[str], *, pages: int, page_size: int, s
 def write_manifest(path: Path, rows: List[Dict[str, Any]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     columns = [
-        "report_id", "sec_code", "sec_name", "org_id", "title", "announcement_time",
-        "search_keyword", "pdf_url", "local_pdf", "download_bytes",
+        "report_id",
+        "sec_code",
+        "sec_name",
+        "org_id",
+        "title",
+        "announcement_time",
+        "search_keyword",
+        "pdf_url",
+        "local_pdf",
+        "download_bytes",
     ]
     with path.open("w", newline="", encoding="utf-8-sig") as handle:
         writer = csv.DictWriter(handle, fieldnames=columns)
@@ -123,15 +166,20 @@ def write_manifest(path: Path, rows: List[Dict[str, Any]]) -> None:
 
 
 def collect_reports(args: argparse.Namespace) -> List[Dict[str, Any]]:
+    args.output.mkdir(parents=True, exist_ok=True)
     raw_dir = args.output / "raw"
+    stats = CollectStats()
     manifest_rows: List[Dict[str, Any]] = []
+
     for row in iter_announcements(
         args.keyword,
         pages=args.pages,
         page_size=args.page_size,
+        stock=args.stock,
         se_date=args.se_date,
         sleep_seconds=args.sleep,
     ):
+        stats.seen_pdf += 1
         sec_code = _safe_text(row.get("secCode"))
         sec_name = _safe_text(row.get("secName"))
         title = _safe_text(row.get("announcementTitle"))
@@ -140,31 +188,45 @@ def collect_reports(args: argparse.Namespace) -> List[Dict[str, Any]]:
         report_id = f"{sec_code}_{sec_name}_{year}_{len(manifest_rows) + 1:03d}"
         pdf_url = _announcement_pdf_url(row)
         local_pdf = raw_dir / f"{report_id}_{title[:80]}.pdf"
+
         try:
             download_bytes = _download(pdf_url, local_pdf)
         except Exception as exc:
+            stats.failed += 1
             print(f"download_failed sec={sec_code} title={title} error={exc}")
             continue
-        manifest_rows.append({
-            "report_id": report_id,
-            "sec_code": sec_code,
-            "sec_name": sec_name,
-            "org_id": row.get("orgId", ""),
-            "title": title,
-            "announcement_time": announcement_time,
-            "search_keyword": row.get("search_keyword", ""),
-            "pdf_url": pdf_url,
-            "local_pdf": str(local_pdf),
-            "download_bytes": download_bytes,
-        })
+
+        stats.downloaded += 1
+        manifest_rows.append(
+            {
+                "report_id": report_id,
+                "sec_code": sec_code,
+                "sec_name": sec_name,
+                "org_id": row.get("orgId", ""),
+                "title": title,
+                "announcement_time": announcement_time,
+                "search_keyword": row.get("search_keyword", ""),
+                "pdf_url": pdf_url,
+                "local_pdf": str(local_pdf),
+                "download_bytes": download_bytes,
+            }
+        )
         print(f"downloaded {len(manifest_rows)}/{args.limit}: {local_pdf.name}")
         if len(manifest_rows) >= args.limit:
             break
         time.sleep(args.sleep)
-    write_manifest(args.output / "a_share_esg_reports_manifest.csv", manifest_rows)
-    (args.output / "a_share_esg_reports_manifest.json").write_text(
+
+    csv_path = args.output / f"{MANIFEST_BASENAME}.csv"
+    json_path = args.output / f"{MANIFEST_BASENAME}.json"
+    write_manifest(csv_path, manifest_rows)
+    json_path.write_text(
         json.dumps(manifest_rows, ensure_ascii=False, indent=2),
         encoding="utf-8",
+    )
+    print(
+        "summary "
+        f"seen_pdf={stats.seen_pdf} downloaded={stats.downloaded} "
+        f"failed={stats.failed} csv={csv_path} json={json_path}"
     )
     return manifest_rows
 
@@ -174,6 +236,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output", type=Path, default=Path("data/a_share_esg_reports"))
     parser.add_argument("--limit", type=int, default=100)
     parser.add_argument("--keyword", action="append", default=None, help="repeatable search keyword")
+    parser.add_argument("--stock", default="", help="specific stock code to filter, for example 000001")
     parser.add_argument("--se-date", default="2023-01-01~2026-12-31", help="CNINFO date range")
     parser.add_argument("--pages", type=int, default=20)
     parser.add_argument("--page-size", type=int, default=30)
@@ -185,7 +248,8 @@ def main() -> None:
     args = parse_args()
     args.keyword = args.keyword or DEFAULT_KEYWORDS
     rows = collect_reports(args)
-    print(f"collected={len(rows)} manifest={args.output / 'a_share_esg_reports_manifest.csv'}")
+    manifest_path = args.output / f"{MANIFEST_BASENAME}.csv"
+    print(f"collected={len(rows)} manifest={manifest_path}")
     if len(rows) < args.limit:
         raise SystemExit(f"only_collected_{len(rows)}_reports")
 

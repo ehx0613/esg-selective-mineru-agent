@@ -1,4 +1,4 @@
-from esg_selective_mineru.chunks import _words_to_visual_lines
+from esg_selective_mineru.chunks import _split_text, _words_to_visual_lines
 
 
 def test_words_to_visual_lines_sorts_by_visual_position():
@@ -17,3 +17,12 @@ def test_words_to_visual_lines_sorts_by_visual_position():
 
     assert "指标名称 2020 2021 2022" in text
     assert "年度培训总时长 35,000 36,500 38,700" in text
+
+
+def test_split_text_prefers_newline_boundary():
+    text = "指标 单位 2021 2022 2023\n" + ("A" * 80) + "\n总用水量 吨 1 2 3\n"
+
+    chunks = list(_split_text(text, size=50, overlap=5))
+
+    assert chunks[0].endswith("\n")
+    assert "总用水量" in "".join(chunks)

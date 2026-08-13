@@ -15,6 +15,25 @@ from .parse_plan import build_parse_plan
 from .report_filter import assess_report_suitability
 
 
+def _sample_review_pages(pages: list[Dict[str, Any]], limit: int) -> list[Dict[str, Any]]:
+    if limit <= 0 or len(pages) <= limit:
+        return pages
+    scored = [row for row in pages if int(row.get("mineru_score") or 0) > 30]
+    low_text = [row for row in pages if row not in scored]
+    selected = scored[:limit]
+    remaining = limit - len(selected)
+    if remaining <= 0:
+        return selected
+    ordered = sorted(low_text, key=lambda row: int(row["page_number"]))
+    if remaining == 1:
+        selected.append(ordered[len(ordered) // 2])
+    else:
+        last_index = len(ordered) - 1
+        indexes = {round(index * last_index / (remaining - 1)) for index in range(remaining)}
+        selected.extend(ordered[index] for index in sorted(indexes))
+    return sorted(selected, key=lambda row: int(row["page_number"]))
+
+
 class PipelineTimer:
     def __init__(self) -> None:
         self.started_at = perf_counter()
@@ -58,9 +77,10 @@ def scan_only(pdf_path: Path, output_dir: Path, settings: Settings) -> Dict[str,
             row for row in scans
             if settings.mineru_llm_review_low_threshold <= int(row.get("mineru_score") or 0) < settings.mineru_llm_review_high_threshold
         ]
-        gray_pages = sorted(gray_pages, key=lambda row: (row["mineru_score"], row["number_count"]), reverse=True)[:settings.mineru_llm_review_max_pages]
+        gray_pages = sorted(gray_pages, key=lambda row: (row["mineru_score"], row["number_count"]), reverse=True)
+        gray_pages = _sample_review_pages(gray_pages, settings.mineru_llm_review_max_pages)
         with timer.stage("llm_review_mineru_pages"):
-            llm_review = review_mineru_pages_with_llm(gray_pages, settings)
+            llm_review = review_mineru_pages_with_llm(gray_pages, settings, pdf_path=pdf_path)
     llm_review_succeeded = bool(
         settings.mineru_llm_review_enabled
         and llm_review.get("attempted")
@@ -95,9 +115,10 @@ def run_pipeline(pdf_path: Path, output_dir: Path, settings: Settings, *, extrac
     mineru_result = {"attempted": False, "status": "skipped"}
     with timer.stage("mineru"):
         if settings.mineru_auto_run_enabled and plan["mineru_pages"]:
+            job_mineru_root = output_dir / "mineru_cache"
             mineru_result = run_mineru(
                 pdf_path,
-                settings.mineru_output_root,
+                job_mineru_root,
                 settings.mineru_command,
                 settings.mineru_timeout_seconds,
                 selected_pages=plan["mineru_pages"],

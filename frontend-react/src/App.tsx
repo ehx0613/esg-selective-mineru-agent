@@ -196,6 +196,7 @@ function reviewStatus(row?: ResultRow): ReviewStatus {
 
 function displayValue(row?: ResultRow): string {
   const review = row?.review || {}
+  if (!row?.matched && !review.value && !review.unit) return row?.summary || '未抽取'
   const value = review.value ?? row?.value ?? ''
   const unit = review.unit ?? row?.unit ?? ''
   return [value, unit].filter(Boolean).join(' ') || row?.summary || (row?.matched ? '已匹配，待复核' : '未抽取')
@@ -944,6 +945,7 @@ function MetricComparePageV2() {
   const [resultOpen, setResultOpen] = useState(false)
   const chartEl = useRef<HTMLDivElement | null>(null)
   const chartRef = useRef<echarts.ECharts | null>(null)
+  const chartNodeRef = useRef<HTMLDivElement | null>(null)
 
   const quantitativeMetrics = useMemo(() => metrics.filter(isQuantitativeMetric), [metrics])
   const qualitativeMetrics = useMemo(() => metrics.filter((metric) => !isQuantitativeMetric(metric)), [metrics])
@@ -1034,7 +1036,13 @@ function MetricComparePageV2() {
 
   useEffect(() => {
     if (!resultOpen || kind !== 'quantitative' || !chartEl.current) return
-    chartRef.current ||= echarts.init(chartEl.current)
+    if (chartNodeRef.current !== chartEl.current) {
+      chartRef.current?.dispose()
+      chartRef.current = echarts.init(chartEl.current)
+      chartNodeRef.current = chartEl.current
+    } else {
+      chartRef.current ||= echarts.init(chartEl.current)
+    }
     const unit = rows.find((row) => row.normalized_unit || row.unit)?.normalized_unit || rows.find((row) => row.unit)?.unit || ''
     const labels = sortedRows.map((row) => mode === 'trend' ? String(row.report_year || row.data_year || '-') : row.company_name)
     const values = sortedRows.map(metricRowValue)
@@ -1059,9 +1067,16 @@ function MetricComparePageV2() {
         barMaxWidth: 48,
         areaStyle: mode === 'trend' ? { opacity: 0.12 } : undefined
       }]
-    })
-    window.setTimeout(() => chartRef.current?.resize(), 0)
+    }, true)
+    window.requestAnimationFrame(() => chartRef.current?.resize())
   }, [resultOpen, kind, mode, rows, sortedRows, activeMetric?.name_cn, selectedMetric])
+
+  useEffect(() => {
+    if (resultOpen) return
+    chartRef.current?.dispose()
+    chartRef.current = null
+    chartNodeRef.current = null
+  }, [resultOpen])
 
   useEffect(() => {
     function resize() {
@@ -1072,6 +1087,7 @@ function MetricComparePageV2() {
       window.removeEventListener('resize', resize)
       chartRef.current?.dispose()
       chartRef.current = null
+      chartNodeRef.current = null
     }
   }, [])
 

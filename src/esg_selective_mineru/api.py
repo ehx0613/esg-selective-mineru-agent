@@ -23,6 +23,7 @@ from .job_store import JobStore
 from .pipeline import run_pipeline, scan_only
 from .quality import enrich_results, quality_summary
 from .report_filter import assess_report_suitability
+from .schema_loader import load_a_share_schema
 
 
 JobMode = Literal["scan", "extract", "run"]
@@ -256,7 +257,8 @@ def _sync_extraction_results(job: Dict[str, Any]) -> list[Dict[str, Any]]:
     rows = read_json(path)
     if not isinstance(rows, list):
         raise HTTPException(status_code=500, detail="invalid_results_format")
-    rows = enrich_results(rows, pdf_path=job.get("pdf_path", ""), target_year=_job_target_year(job))
+    fields = load_a_share_schema(settings.original_esg_project_root)
+    rows = enrich_results(rows, pdf_path=job.get("pdf_path", ""), target_year=_job_target_year(job), fields=fields)
     job_store.upsert_extraction_results(job_id, rows, _now(), str(job.get("report_id") or ""))
     return rows
 
